@@ -1,0 +1,98 @@
+# Industry-level drone alignment simulation in 3D
+# Uses PCA-based alignment, constrained repulsion, damping, and m-neighbor interaction
+
+import numpy as np
+import plotly.graph_objects as go
+from sklearn.decomposition import PCA
+from IPython.display import display, HTML
+import time
+
+# --- Parameters ---
+N_DRONES = 20
+M_NEIGHBORS = 5
+SPACE_SIZE = 20
+DAMPING = 0.9
+PERP_GAIN = 0.05
+REPULSION_GAIN = 2.0
+REPULSION_MAX_DIST = 4.0
+STOP_THRESHOLD = 0.02
+
+# --- Drone Class ---
+class Drone:
+    def __init__(self, pos):
+        self.pos = np.array(pos, dtype=np.float64)
+        self.vel = np.zeros(3)
+
+    def update(self, drones):
+        neighbors = self.get_neighbors(drones, M_NEIGHBORS)
+        if len(neighbors) < 2:
+            return  # Not enough neighbors for PCA
+
+        # Step 1: Estimate line using PCA
+        neighbor_positions = np.array([d.pos for d in neighbors])
+        pca = PCA(n_components=1)
+        pca.fit(neighbor_positions)
+        line_dir = pca.components_[0]
+        line_dir /= np.linalg.norm(line_dir)
+        line_point = pca.mean_
+
+        # Step 2: Project self to line and move perpendicular to it
+        rel_pos = self.pos - line_point
+        proj_length = np.dot(rel_pos, line_dir)
+        proj_point = line_point + proj_length * line_dir
+        to_line_vec = proj_point - self.pos
+
+        perp_force = PERP_GAIN * to_line_vec if np.linalg.norm(to_line_vec) > STOP_THRESHOLD else np.zeros(3)
+
+        # Step 3: Compute repulsion from neighbors, project onto line
+        repulsion = np.zeros(3)
+        for d in neighbors:
+            diff = self.pos - d.pos
+            dist = np.linalg.norm(diff)
+            if 1e-5 < dist < REPULSION_MAX_DIST:
+                repulsion += (diff / dist) * (REPULSION_GAIN / dist**2)
+
+        repulsion_along_line = np.dot(repulsion, line_dir) * line_dir
+
+        # Step 4: Combine and damp
+        self.vel += perp_force + repulsion_along_line
+        self.vel *= DAMPING
+
+        # Step 5: Stop if very small
+        if np.linalg.norm(self.vel) < STOP_THRESHOLD:
+            self.vel = np.zeros(3)
+
+        self.pos += self.vel
+
+    def get_neighbors(self, drones, m):
+        distances = [np.linalg.norm(self.pos - d.pos) for d in drones if d is not self]
+        sorted_drones = sorted([d for d in drones if d is not self], key=lambda d: np.linalg.norm(self.pos - d.pos))
+        return sorted_drones[:m]
+
+# --- Simulation Functions ---
+def init_drones(n):
+    return [Drone(np.random.rand(3) * SPACE_SIZE) for _ in range(n)]
+
+def plot_drones(drones):
+    x, y, z = zip(*[d.pos for d in drones])
+    fig = go.Figure(data=[
+        go.Scatter3d(x=x, y=y, z=z, mode='markers', marker=dict(size=6, color='blue'))
+    ])
+    fig.update_layout(scene=dict(
+        xaxis=dict(range=[0, SPACE_SIZE]),
+        yaxis=dict(range=[0, SPACE_SIZE]),
+        zaxis=dict(range=[0, SPACE_SIZE])
+    ), margin=dict(l=0, r=0, b=0, t=0))
+    return fig.to_html(include_plotlyjs='cdn')
+
+def simulate(steps=100):
+    drones = init_drones(N_DRONES)
+    for step in range(steps):
+        for drone in drones:
+            drone.update(drones)
+        if step % 5 == 0:
+            display(HTML(plot_drones(drones)))
+            time.sleep(0.3)
+
+# --- Run Simulation ---
+simulate(steps=50)
